@@ -2,57 +2,69 @@ function loadEngForSimulink()
     % Get the directory of this script
     scriptDir = fileparts(mfilename('fullpath'));
     
-    % Hardcoded relative path to the .eng file (relative to script directory)
+    % Hardcoded relative path to the .eng file
     relativeFilePath = 'Data/AeroTech_M2500T_smoothed.eng';
-    
-    % Construct the full path
     fullPath = fullfile(scriptDir, relativeFilePath);
     
-    % Read the entire .eng file as text
+    % Read file and split into lines, removing empty trailing line
     fileContent = fileread(fullPath);
-    lines = strsplit(fileContent, newline); % Split into lines
-    
-    dataLines = {}; % Collect non-comment lines
-    for i = 1:length(lines)
-        line = strtrim(lines{i});
-        if ~startsWith(line, ';') && ~isempty(line)
-            dataLines{end+1} = line;
-        end
+    lines = strsplit(fileContent, '\n', 'CollapseDelimiters', false);
+    if ~isempty(lines) && isempty(strtrim(lines{end}))
+        lines(end) = []; % Remove trailing empty line
     end
+    
+    % Filter: non-comment, non-empty, and contains at least one non-whitespace char
+    isCommentOrEmpty = cellfun(@(x) startsWith(strtrim(x), ';') || isempty(strtrim(x)), lines);
+    dataLines = lines(~isCommentOrEmpty);
     
     if isempty(dataLines)
         error('No valid data found in .eng file.');
     end
     
-    % Parse header (first non-comment line)
-    header = strsplit(dataLines{1});
+    % Parse header (first valid line)
+    header = strsplit(strtrim(dataLines{1}));
     if length(header) < 7
-        error('Invalid header format in .eng file.');
+        error('Invalid header format: expected at least 7 fields, got %d.', length(header));
     end
-    motorName = header{1};
     propellantMass_kg = str2double(header{5});
     totalMass_kg = str2double(header{6});
     
-    % Parse time-thrust pairs
-    numDataPoints = length(dataLines) - 1;
-    thrustData = zeros(numDataPoints, 2);
-    for i = 2:length(dataLines)
-        vals = str2double(strsplit(dataLines{i}));
-        if length(vals) ~= 2
-            error('Invalid data line in .eng file at line %d.', i);
-        end
-        thrustData(i-1, :) = vals; % [time, thrust]
+    % Parse remaining lines as [time, thrust] pairs
+    if length(dataLines) < 2
+        error('No thrust curve data found after header.');
     end
+    
+    rawData = dataLines(2:end);
+    thrustData = zeros(length(rawData), 2);
+    validCount = 0;
+    
+    for i = 1:length(rawData)
+        tokens = strsplit(strtrim(rawData{i}));
+        if length(tokens) ~= 2
+            continue; % Skip malformed lines
+        end
+        vals = str2double(tokens);
+        if any(isnan(vals)) || ~isfinite(vals(1)) || ~isfinite(vals(2))
+            continue; % Skip non-numeric or infinite
+        end
+        validCount = validCount + 1;
+        thrustData(validCount, :) = vals;
+    end
+    
+    if validCount == 0
+        error('No valid time-thrust data points found.');
+    end
+    thrustData = thrustData(1:validCount, :); % Trim excess
     
     % Extract vectors
     thrustTime = thrustData(:, 1);
     thrustVal = thrustData(:, 2);
     
-    % Assign to base workspace for Simulink
+    % Assign to base workspace
     assignin('base', 'thrustTime', thrustTime);
     assignin('base', 'thrustVal', thrustVal);
     assignin('base', 'propellantMass', propellantMass_kg);
     assignin('base', 'initialRocketMass', totalMass_kg);
     
-    fprintf('Loaded .eng file from relative path: %s\n', relativeFilePath);
+    fprintf('Successfully loaded %d data points from: %s\n', validCount, relativeFilePath);
 end
